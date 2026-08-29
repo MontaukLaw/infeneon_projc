@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "settings": {
+    "mtb-tools-version": "3.7.0.18135",
+    "toolchain-version-GCC_ARM": "14.2.1.265",
+    "toolchain-version-IAR": "8.4",
+    "jlink-version": "8.18"
+  }
+}
