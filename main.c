@@ -472,7 +472,9 @@ static void Sensor_ReadRawCounts(uint16_t raw_values[RAWCOUNT_SENSOR_COUNT]) {
 	uint8_t widget_id;
 	uint8_t sensor_id;
 	uint16_t raw_count;
+#if 0 /* Temporarily disable per-channel Q15 Raw scaling. */
 	uint32_t scaled_raw_count;
+#endif
 
 	cy_stc_capsense_widget_config_t *widget_config;
 	cy_stc_capsense_sensor_context_t *sensor_context;
@@ -484,9 +486,11 @@ static void Sensor_ReadRawCounts(uint16_t raw_values[RAWCOUNT_SENSOR_COUNT]) {
 	// static const uint16_t rawcount_inv_k_q15[RAWCOUNT_SENSOR_COUNT] = {
 	// 	RAWCOUNT_INV_K_Q15_ONE, RAWCOUNT_INV_K_Q15_ONE, RAWCOUNT_INV_K_Q15_ONE, RAWCOUNT_INV_K_Q15_ONE, 28982u, 34841u, 39922u, 29572u,
 	// };
+	#if 0 /* Temporarily upload the unscaled CapSense Raw for every channel. */
 	static const uint16_t rawcount_inv_k_q15[RAWCOUNT_SENSOR_COUNT] = {
 		RAWCOUNT_INV_K_Q15_ONE, RAWCOUNT_INV_K_Q15_ONE, RAWCOUNT_INV_K_Q15_ONE, RAWCOUNT_INV_K_Q15_ONE, 28982u, 34841u, 39922u, 29572u,
 	};
+	#endif
 	for (sensor_index = 0u; sensor_index < RAWCOUNT_SENSOR_COUNT; sensor_index++) {
 		widget_id = rawcount_widget_ids[sensor_index];
 		sensor_id = (sensor_index < 4u) ? 0u : (sensor_index - 4u);
@@ -494,11 +498,15 @@ static void Sensor_ReadRawCounts(uint16_t raw_values[RAWCOUNT_SENSOR_COUNT]) {
 		sensor_context = &(widget_config->ptrSnsContext[sensor_id]);
 
 		raw_count = (uint16_t)sensor_context->raw;
+	#if 0 /* Temporarily disable per-channel Q15 Raw scaling. */
 		scaled_raw_count = ((uint32_t)raw_count * rawcount_inv_k_q15[sensor_index] + (RAWCOUNT_INV_K_Q15_ONE / 2u)) >> 15u;
 		if (scaled_raw_count > 65535u) {
 			scaled_raw_count = 65535u;
 		}
 		raw_values[sensor_index] = (uint16_t)scaled_raw_count;
+	#else
+		raw_values[sensor_index] = raw_count;
+	#endif
 	}
 }
 

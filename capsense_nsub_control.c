@@ -6,15 +6,20 @@
 
 /* 定义本模块实际需要配置的 Widget 数量。 */
 #define CAPSENSE_NSUB_CONTROL_WIDGET_COUNT (5u)
+/* Only MatrixButtons0 (CH4-CH7) is modified by the V8 Nsub command. */
+#define CAPSENSE_NSUB_CONTROL_FIRST_MODIFIED_WIDGET_INDEX (4u)
 
 /* 保存等待应用的 Nsub 档位。 */
 static volatile uint16_t pending_nsub;
+static volatile uint16_t pending_tx_clk_div;
+static volatile uint8_t pending_ref_cdac;
 /* 标记是否存在尚未写入 CapSense 的请求。 */
 static volatile bool request_pending;
 /* 标记是否需要在新配置的第一帧结束后重置滤波器和基线。 */
 static bool first_scan_finalize_pending;
 /* 保存供通信层读取的当前状态。 */
 static capsense_nsub_control_status_t control_status;
+static capsense_matrix_config_status_t matrix_config_status;
 
 /* 按 CH0～CH7 的逻辑顺序定义五个物理 Widget。 */
 static const uint8_t widget_ids[CAPSENSE_NSUB_CONTROL_WIDGET_COUNT] = {
@@ -51,6 +56,61 @@ static bool is_supported_tier(uint16_t nsub) {
 	/* 只接受 100、200、400 和 800 四个明确档位。 */
 	return (nsub == 100u) || (nsub == 200u) || (nsub == 400u) || (nsub == 800u);
 /* 结束档位检查函数。 */
+}
+
+static bool is_valid_matrix_config(uint16_t nsub, uint16_t tx_clk_div, uint8_t ref_cdac) {
+	return (nsub >= 1u) && (nsub <= 16383u) &&
+		(tx_clk_div >= 4u) && (tx_clk_div <= 4096u) && ((tx_clk_div & 1u) == 0u) &&
+		(ref_cdac >= 1u);
+}
+
+static void sync_matrix_tx_clk_frames(uint16_t tx_clk_div) {
+	const cy_stc_capsense_widget_config_t *widget_config =
+		&cy_capsense_context.ptrWdConfig[CY_CAPSENSE_MATRIXBUTTONS0_WDGT_ID];
+	uint32_t encoded = ((uint32_t)tx_clk_div - 1u) << MSCLP_SNS_SNS_CTL_SENSE_DIV_Pos;
+	uint32_t slot_id;
+	uint32_t *sns_control;
+
+	for (slot_id = widget_config->firstSlotId;
+		 slot_id < ((uint32_t)widget_config->firstSlotId + widget_config->numSlots);
+		 slot_id++) {
+		sns_control = &cy_capsense_context.ptrSensorFrameContext[
+			(slot_id * CY_CAPSENSE_SENSOR_FRAME_SIZE) + CY_CAPSENSE_SNS_CTL_INDEX];
+		*sns_control &= ~MSCLP_SNS_SNS_CTL_SENSE_DIV_Msk;
+		*sns_control |= encoded & MSCLP_SNS_SNS_CTL_SENSE_DIV_Msk;
+	}
+}
+
+static void sync_matrix_ref_cdac_frames(uint8_t ref_cdac) {
+	const cy_stc_capsense_widget_config_t *widget_config =
+		&cy_capsense_context.ptrWdConfig[CY_CAPSENSE_MATRIXBUTTONS0_WDGT_ID];
+	uint32_t slot_id;
+	uint32_t *cdac_control;
+
+	for (slot_id = widget_config->firstSlotId;
+		 slot_id < ((uint32_t)widget_config->firstSlotId + widget_config->numSlots);
+		 slot_id++) {
+		cdac_control = &cy_capsense_context.ptrSensorFrameContext[
+			(slot_id * CY_CAPSENSE_SENSOR_FRAME_SIZE) + CY_CAPSENSE_SNS_CDAC_CTL_INDEX];
+		*cdac_control &= ~MSCLP_SNS_SNS_CDAC_CTL_SEL_RE_Msk;
+		*cdac_control |= ((uint32_t)ref_cdac << MSCLP_SNS_SNS_CDAC_CTL_SEL_RE_Pos) &
+			MSCLP_SNS_SNS_CDAC_CTL_SEL_RE_Msk;
+	}
+}
+
+static bool refresh_matrix_config(void) {
+	uint32_t value = 0u;
+	cy_capsense_status_t status = Cy_CapSense_GetParam(
+		CY_CAPSENSE_MATRIXBUTTONS0_NUM_SUBCONVERSIONS_PARAM_ID, &value,
+		&cy_capsense_tuner, &cy_capsense_context);
+	matrix_config_status.actual_nsub = (uint16_t)value;
+	status |= Cy_CapSense_GetParam(CY_CAPSENSE_MATRIXBUTTONS0_TX_CLK_PARAM_ID, &value,
+		&cy_capsense_tuner, &cy_capsense_context);
+	matrix_config_status.actual_tx_clk_div = (uint16_t)value;
+	status |= Cy_CapSense_GetParam(CY_CAPSENSE_MATRIXBUTTONS0_CDAC_REF0_PARAM_ID, &value,
+		&cy_capsense_tuner, &cy_capsense_context);
+	matrix_config_status.actual_ref_cdac = (uint8_t)value;
+	return status == CY_CAPSENSE_STATUS_SUCCESS;
 }
 
 /* 把一个 Widget 的 Nsub 同步到它包含的全部扫描槽寄存器镜像。 */
@@ -165,6 +225,12 @@ void CapSenseNsubControl_Init(void) {
 	control_status.result = (uint8_t)CAPSENSE_NSUB_CONTROL_RESULT_SUCCESS;
 	/* 清除对外的等待状态。 */
 	control_status.pending = 0u;
+	(void)refresh_matrix_config();
+	matrix_config_status.requested_nsub = matrix_config_status.actual_nsub;
+	matrix_config_status.requested_tx_clk_div = matrix_config_status.actual_tx_clk_div;
+	matrix_config_status.requested_ref_cdac = matrix_config_status.actual_ref_cdac;
+	matrix_config_status.pending = 0u;
+	matrix_config_status.result = CAPSENSE_NSUB_CONTROL_RESULT_SUCCESS;
 	/* 读取启动时五个 Widget 的真实 Nsub。 */
 	if (!refresh_actual_nsub()) {
 		/* 回读失败时记录错误，但不主动修改任何配置。 */
@@ -190,6 +256,9 @@ bool CapSenseNsubControl_Request(uint16_t nsub) {
 
 	/* 保存等待应用的有效档位。 */
 	pending_nsub = nsub;
+	(void)refresh_matrix_config();
+	pending_tx_clk_div = matrix_config_status.actual_tx_clk_div;
+	pending_ref_cdac = matrix_config_status.actual_ref_cdac;
 	/* 标记主循环需要应用本次请求。 */
 	request_pending = true;
 	/* 对外显示操作正在进行。 */
@@ -199,6 +268,25 @@ bool CapSenseNsubControl_Request(uint16_t nsub) {
 	/* 报告请求已被接受。 */
 	return true;
 /* 结束 Nsub 请求函数。 */
+}
+
+bool CapSenseMatrixConfig_Request(uint16_t nsub, uint16_t tx_clk_div, uint8_t ref_cdac) {
+	matrix_config_status.requested_nsub = nsub;
+	matrix_config_status.requested_tx_clk_div = tx_clk_div;
+	matrix_config_status.requested_ref_cdac = ref_cdac;
+	if (!is_valid_matrix_config(nsub, tx_clk_div, ref_cdac)) {
+		matrix_config_status.result = CAPSENSE_NSUB_CONTROL_RESULT_INVALID_TIER;
+		return false;
+	}
+	pending_nsub = nsub;
+	pending_tx_clk_div = tx_clk_div;
+	pending_ref_cdac = ref_cdac;
+	request_pending = true;
+	control_status.requested_nsub = nsub;
+	control_status.pending = 1u;
+	matrix_config_status.pending = 1u;
+	matrix_config_status.result = CAPSENSE_NSUB_CONTROL_RESULT_SUCCESS;
+	return true;
 }
 
 /* 在扫描空闲时应用等待中的 Nsub 请求，且绝不写入 Flash。 */
@@ -231,8 +319,25 @@ bool CapSenseNsubControl_ApplyPending(void) {
 	/* 默认所有 Widget 均可写入成功。 */
 	set_success = true;
 
-	/* 依次设置五个 Widget 的 Nsub。 */
-	for (widget_index = 0u; widget_index < CAPSENSE_NSUB_CONTROL_WIDGET_COUNT; widget_index++) {
+	if (CY_CAPSENSE_STATUS_SUCCESS != Cy_CapSense_SetParam(
+			CY_CAPSENSE_MATRIXBUTTONS0_TX_CLK_PARAM_ID, pending_tx_clk_div,
+			&cy_capsense_tuner, &cy_capsense_context)) {
+		set_success = false;
+	} else {
+		sync_matrix_tx_clk_frames(pending_tx_clk_div);
+	}
+	if (CY_CAPSENSE_STATUS_SUCCESS != Cy_CapSense_SetParam(
+			CY_CAPSENSE_MATRIXBUTTONS0_CDAC_REF0_PARAM_ID, pending_ref_cdac,
+			&cy_capsense_tuner, &cy_capsense_context)) {
+		set_success = false;
+	} else {
+		sync_matrix_ref_cdac_frames(pending_ref_cdac);
+	}
+
+	/* 仅设置 MatrixButtons0 的 Nsub，保持 CH0～CH3 不变。 */
+	for (widget_index = CAPSENSE_NSUB_CONTROL_FIRST_MODIFIED_WIDGET_INDEX;
+		 widget_index < CAPSENSE_NSUB_CONTROL_WIDGET_COUNT;
+		 widget_index++) {
 		/* 通过 CapSense 中间件修改运行时参数。 */
 		if (CY_CAPSENSE_STATUS_SUCCESS != Cy_CapSense_SetParam(nsub_param_ids[widget_index], requested_nsub, &cy_capsense_tuner, &cy_capsense_context)) {
 			/* 记录至少有一个 Widget 写入失败。 */
@@ -268,6 +373,8 @@ bool CapSenseNsubControl_ApplyPending(void) {
 		control_status.result = (uint8_t)CAPSENSE_NSUB_CONTROL_RESULT_SUCCESS;
 	/* 结束应用结果判断。 */
 	}
+	(void)refresh_matrix_config();
+	matrix_config_status.result = control_status.result;
 
 	/* 报告本轮已经尝试应用新配置。 */
 	return true;
@@ -309,6 +416,7 @@ bool CapSenseNsubControl_FinalizeAppliedScan(void) {
 	baseline_status = Cy_CapSense_InitializeAllBaselines(&cy_capsense_context);
 	/* 清除对外的等待状态。 */
 	control_status.pending = 0u;
+	matrix_config_status.pending = 0u;
 
 	/* 基线初始化失败时记录设置失败。 */
 	if (CY_CAPSENSE_STATUS_SUCCESS != baseline_status) {
@@ -331,4 +439,10 @@ void CapSenseNsubControl_GetStatus(capsense_nsub_control_status_t *status) {
 	/* 复制完整状态快照给通信层。 */
 	*status = control_status;
 /* 结束状态读取函数。 */
+}
+
+void CapSenseMatrixConfig_GetStatus(capsense_matrix_config_status_t *status) {
+	(void)refresh_matrix_config();
+	matrix_config_status.pending = (request_pending || first_scan_finalize_pending) ? 1u : 0u;
+	*status = matrix_config_status;
 }

@@ -352,6 +352,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.nsub_apply_button = None
         self.nsub_status_label = None
         self._nsub_status_poll_attempts = 0
+        self.tx_clk_div_input = None
+        self.ref_cdac_input = None
+        self.live_noise_labels = []
 
         self._build_ui()
         self._apply_style()
@@ -528,6 +531,42 @@ class MainWindow(QtWidgets.QMainWindow):
         monitor_controls.addWidget(self.status_label)
         monitor_controls.addWidget(self.record_button)
 
+        matrix_config_group = QtWidgets.QGroupBox("CH4-CH7 动态参数（仅 RAM）")
+        matrix_config_layout = QtWidgets.QGridLayout(matrix_config_group)
+        matrix_config_layout.setHorizontalSpacing(8)
+        matrix_config_layout.setVerticalSpacing(6)
+
+        self.nsub_tier_combo = QtWidgets.QSpinBox()
+        self.nsub_tier_combo.setRange(1, 16383)
+        self.nsub_tier_combo.setSingleStep(100)
+        self.nsub_tier_combo.setValue(400)
+        matrix_config_layout.addWidget(QtWidgets.QLabel("Nsub"), 0, 0)
+        matrix_config_layout.addWidget(self.nsub_tier_combo, 0, 1)
+
+        self.tx_clk_div_input = QtWidgets.QSpinBox()
+        self.tx_clk_div_input.setRange(4, 4096)
+        self.tx_clk_div_input.setSingleStep(2)
+        self.tx_clk_div_input.setValue(46)
+        self.tx_clk_div_input.setToolTip("CSX Tx divider 必须是 4～4096 范围内的偶数")
+        matrix_config_layout.addWidget(QtWidgets.QLabel("Tx Clock Divider"), 0, 2)
+        matrix_config_layout.addWidget(self.tx_clk_div_input, 0, 3)
+
+        self.ref_cdac_input = QtWidgets.QSpinBox()
+        self.ref_cdac_input.setRange(1, 255)
+        self.ref_cdac_input.setValue(48)
+        matrix_config_layout.addWidget(QtWidgets.QLabel("Reference CDAC"), 0, 4)
+        matrix_config_layout.addWidget(self.ref_cdac_input, 0, 5)
+
+        self.nsub_apply_button = QtWidgets.QPushButton("应用到 CH4-CH7")
+        self.nsub_apply_button.setEnabled(False)
+        self.nsub_apply_button.clicked.connect(self.apply_nsub_tier)
+        matrix_config_layout.addWidget(self.nsub_apply_button, 0, 6)
+
+        self.nsub_status_label = QtWidgets.QLabel("等待设备返回当前配置")
+        self.nsub_status_label.setWordWrap(True)
+        matrix_config_layout.addWidget(self.nsub_status_label, 1, 0, 1, 7)
+        monitor_controls.addWidget(matrix_config_group)
+
         history_row = QtWidgets.QHBoxLayout()
         history_row.addWidget(QtWidgets.QLabel("History"))
         self.history_input = QtWidgets.QSpinBox()
@@ -652,11 +691,11 @@ class MainWindow(QtWidgets.QMainWindow):
         plot_settings_controls.addLayout(display_config_row)
         plot_settings_controls.addStretch(1)
 
-        self.table = QtWidgets.QTableWidget(CHANNEL_COUNT + 1, 13)
+        self.table = QtWidgets.QTableWidget(CHANNEL_COUNT + 1, 14)
         self.table.setObjectName("ChannelTable")
         self.table.setHorizontalHeaderLabels([
-            "State", "CH", "Raw", "Base", "Sig", "Fast K", "Slow K",
-            "Raw Val", "Base Val", "Sig Val", "Fast K [%/s]", "Slow K [%/s]", "Noise"
+            "State", "CH", "实时Noise σ64", "Raw", "Base", "Sig", "Fast K", "Slow K",
+            "Raw Val", "Base Val", "Sig Val", "Fast K [%/s]", "Slow K [%/s]", "原 Noise"
         ])
         self.table.verticalHeader().setVisible(False)
         no_selection = getattr(
@@ -714,23 +753,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.output_mode_combo.setCurrentIndex(1)
         mode_row.addWidget(self.output_mode_combo, 1)
         connection_controls.addLayout(mode_row)
-
-        nsub_row = QtWidgets.QHBoxLayout()
-        nsub_row.addWidget(QtWidgets.QLabel("Nsub (CH0～CH7)"))
-        self.nsub_tier_combo = QtWidgets.QComboBox()
-        for nsub in (100, 200, 400, 800):
-            self.nsub_tier_combo.addItem(str(nsub), nsub)
-        self.nsub_tier_combo.setCurrentIndex(2)
-        nsub_row.addWidget(self.nsub_tier_combo, 1)
-        self.nsub_apply_button = QtWidgets.QPushButton("应用（仅 RAM）")
-        self.nsub_apply_button.setEnabled(False)
-        self.nsub_apply_button.clicked.connect(self.apply_nsub_tier)
-        nsub_row.addWidget(self.nsub_apply_button)
-        connection_controls.addLayout(nsub_row)
-
-        self.nsub_status_label = QtWidgets.QLabel("当前 Nsub：等待设备回读")
-        self.nsub_status_label.setWordWrap(True)
-        connection_controls.addWidget(self.nsub_status_label)
 
         firmware_row = QtWidgets.QHBoxLayout()
         firmware_row.addWidget(QtWidgets.QLabel("Firmware"))
@@ -1109,6 +1131,12 @@ class MainWindow(QtWidgets.QMainWindow):
         channel_item.setTextAlignment(align_center)
         self.table.setItem(index, 1, channel_item)
 
+        live_noise_label = self._make_value_label()
+        live_noise_label.setText("0.00" if 4 <= index <= 7 else "--")
+        live_noise_label.setToolTip("上位机根据最近 64 帧 Raw 计算的总体标准差")
+        self.live_noise_labels.append(live_noise_label)
+        self.table.setCellWidget(index, 2, live_noise_label)
+
         checked = index == min(7, CHANNEL_COUNT - 1)
         raw_checkbox = self._make_table_checkbox(checked)
         baseline_checkbox = self._make_table_checkbox(checked)
@@ -1120,11 +1148,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.signal_checkboxes.append(signal_checkbox)
         self.fast_k_checkboxes.append(fast_k_checkbox)
         self.slow_k_checkboxes.append(slow_k_checkbox)
-        self.table.setCellWidget(index, 2, raw_checkbox)
-        self.table.setCellWidget(index, 3, baseline_checkbox)
-        self.table.setCellWidget(index, 4, signal_checkbox)
-        self.table.setCellWidget(index, 5, fast_k_checkbox)
-        self.table.setCellWidget(index, 6, slow_k_checkbox)
+        self.table.setCellWidget(index, 3, raw_checkbox)
+        self.table.setCellWidget(index, 4, baseline_checkbox)
+        self.table.setCellWidget(index, 5, signal_checkbox)
+        self.table.setCellWidget(index, 6, fast_k_checkbox)
+        self.table.setCellWidget(index, 7, slow_k_checkbox)
 
         raw_label = self._make_value_label()
         baseline_label = self._make_value_label()
@@ -1138,12 +1166,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fast_k_value_labels.append(fast_k_label)
         self.slow_k_value_labels.append(slow_k_label)
         self.noise_value_labels.append(noise_label)
-        self.table.setCellWidget(index, 7, raw_label)
-        self.table.setCellWidget(index, 8, baseline_label)
-        self.table.setCellWidget(index, 9, signal_label)
-        self.table.setCellWidget(index, 10, fast_k_label)
-        self.table.setCellWidget(index, 11, slow_k_label)
-        self.table.setCellWidget(index, 12, noise_label)
+        self.table.setCellWidget(index, 8, raw_label)
+        self.table.setCellWidget(index, 9, baseline_label)
+        self.table.setCellWidget(index, 10, signal_label)
+        self.table.setCellWidget(index, 11, fast_k_label)
+        self.table.setCellWidget(index, 12, slow_k_label)
+        self.table.setCellWidget(index, 13, noise_label)
 
     def _create_channel_4567_signal_sum_row(self):
         row = CHANNEL_COUNT
@@ -1152,6 +1180,9 @@ class MainWindow(QtWidgets.QMainWindow):
         channel_item = QtWidgets.QTableWidgetItem("CH4+5+6+7")
         channel_item.setTextAlignment(align_center)
         self.table.setItem(row, 1, channel_item)
+        live_noise_label = self._make_value_label()
+        live_noise_label.setText("--")
+        self.table.setCellWidget(row, 2, live_noise_label)
 
         raw_checkbox = self._make_table_checkbox(False)
         baseline_checkbox = self._make_table_checkbox(False)
@@ -1162,16 +1193,16 @@ class MainWindow(QtWidgets.QMainWindow):
         fast_k_checkbox.checkbox.setEnabled(False)
         slow_k_checkbox.checkbox.setEnabled(False)
         self.channel_4567_signal_sum_checkbox = self._make_table_checkbox(True)
-        self.table.setCellWidget(row, 2, raw_checkbox)
-        self.table.setCellWidget(row, 3, baseline_checkbox)
-        self.table.setCellWidget(row, 4, self.channel_4567_signal_sum_checkbox)
-        self.table.setCellWidget(row, 5, fast_k_checkbox)
-        self.table.setCellWidget(row, 6, slow_k_checkbox)
+        self.table.setCellWidget(row, 3, raw_checkbox)
+        self.table.setCellWidget(row, 4, baseline_checkbox)
+        self.table.setCellWidget(row, 5, self.channel_4567_signal_sum_checkbox)
+        self.table.setCellWidget(row, 6, fast_k_checkbox)
+        self.table.setCellWidget(row, 7, slow_k_checkbox)
 
-        for column in (7, 8, 10, 11, 12):
+        for column in (8, 9, 11, 12, 13):
             self.table.setCellWidget(row, column, self._make_value_label())
         self.channel_4567_signal_sum_value_label = self._make_value_label()
-        self.table.setCellWidget(row, 9, self.channel_4567_signal_sum_value_label)
+        self.table.setCellWidget(row, 10, self.channel_4567_signal_sum_value_label)
 
     def _ensure_channel_count(self, channel_count):
         while len(self.raw_curves) < channel_count:
@@ -1738,6 +1769,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.reader.stream_started.connect(self.send_output_mode_command)
         self.reader.command_ack.connect(self.on_command_ack)
         self.reader.nsub_status.connect(self.on_nsub_status)
+        self.reader.matrix_config_status.connect(self.on_matrix_config_status)
+        self.reader.live_noise.connect(self.on_live_noise)
         self.reader.finished.connect(self.on_reader_finished)
         self.reader.start()
 
@@ -1764,21 +1797,52 @@ class MainWindow(QtWidgets.QMainWindow):
 
     @Slot()
     def apply_nsub_tier(self):
-        nsub = int(self.nsub_tier_combo.currentData())
-        if self.reader is None or not self.reader.set_nsub_tier(nsub):
+        nsub = int(self.nsub_tier_combo.value())
+        tx_clk_div = int(self.tx_clk_div_input.value())
+        ref_cdac = int(self.ref_cdac_input.value())
+        if tx_clk_div & 1:
+            self.status_label.setText("Tx clock divider 必须是偶数")
+            return
+        if self.reader is None or not self.reader.set_matrix_config(nsub, tx_clk_div, ref_cdac):
             self.status_label.setText("Nsub 设置失败：串口未连接")
             return
         self._nsub_status_poll_attempts = 20
-        self.nsub_status_label.setText(f"当前 Nsub：正在应用 {nsub}（仅 RAM）")
-        self.status_label.setText(f"已发送全通道 Nsub={nsub} 请求，不写 Flash")
+        self.nsub_status_label.setText("CH4～CH7 参数正在应用（仅 RAM）")
+        self.status_label.setText(
+            f"已发送 CH4～CH7 Nsub={nsub}, TxDiv={tx_clk_div}, RefCDAC={ref_cdac} 请求")
         QtCore.QTimer.singleShot(150, self.request_nsub_status)
 
     @Slot()
     def request_nsub_status(self):
         if self.reader is None:
             return
-        if not self.reader.get_nsub_tier_status():
+        if not self.reader.get_matrix_config():
             self.nsub_status_label.setText("当前 Nsub：状态查询失败")
+
+    @Slot(object)
+    def on_matrix_config_status(self, frame):
+        result_text = {0: "成功", 1: "参数非法", 2: "写入失败", 3: "回读失败"}.get(
+            int(frame["result"]), f"错误 {frame['result']}")
+        self.nsub_status_label.setText(
+            f"CH4～CH7：Nsub={frame['actual_nsub']}，Tx Div={frame['actual_tx_clk_div']}，"
+            f"Ref CDAC={frame['actual_ref_cdac']}；{result_text}"
+            + ("，处理中" if frame["pending"] else "") + "；仅 RAM")
+        if not frame["pending"]:
+            if self.reader is not None:
+                self.reader.reset_live_noise()
+            self.nsub_tier_combo.setValue(int(frame["actual_nsub"]))
+            self.tx_clk_div_input.setValue(int(frame["actual_tx_clk_div"]))
+            self.ref_cdac_input.setValue(int(frame["actual_ref_cdac"]))
+        if frame["pending"] and self._nsub_status_poll_attempts > 0:
+            self._nsub_status_poll_attempts -= 1
+            QtCore.QTimer.singleShot(100, self.request_nsub_status)
+
+    @Slot(object)
+    def on_live_noise(self, frame):
+        for index, value in enumerate(frame["noise"]):
+            channel = index + 4
+            if channel < len(self.live_noise_labels):
+                self.live_noise_labels[channel].setText(f"{float(value):.2f}")
 
     @Slot(object)
     def on_nsub_status(self, frame):

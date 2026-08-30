@@ -7,6 +7,7 @@ from config import (
     FRAME_MAGIC,
     FRAME_TYPE_COMMAND_ACK,
     FRAME_TYPE_CAPSENSE_NSUB_TIER_STATUS,
+    FRAME_TYPE_CAPSENSE_MATRIX_CONFIG_STATUS,
     FRAME_TYPE_CHANNEL_4567_SIGNAL_SUM,
     FRAME_TYPE_DEBUG,
     FRAME_TYPE_FORCE_VECTOR,
@@ -157,6 +158,25 @@ class AlgoFrameParser:
                 "actual_nsub": actual_nsub,
                 "pending": bool(payload[18]),
                 "result": payload[19],
+            }
+
+        if frame_type == FRAME_TYPE_CAPSENSE_MATRIX_CONFIG_STATUS:
+            if channel_count != 4 or payload_len != 12:
+                return None
+            requested_nsub, requested_tx_clk_div = struct.unpack_from("<HH", payload, 0)
+            actual_nsub, actual_tx_clk_div = struct.unpack_from("<HH", payload, 5)
+            return {
+                "type": "capsense_matrix_config_status",
+                "device": device,
+                "channel_count": channel_count,
+                "requested_nsub": requested_nsub,
+                "requested_tx_clk_div": requested_tx_clk_div,
+                "requested_ref_cdac": payload[4],
+                "actual_nsub": actual_nsub,
+                "actual_tx_clk_div": actual_tx_clk_div,
+                "actual_ref_cdac": payload[9],
+                "pending": bool(payload[10]),
+                "result": payload[11],
             }
 
         if frame_type == FRAME_TYPE_DEBUG:

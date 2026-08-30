@@ -1,12 +1,16 @@
+import math
 import struct
 import threading
 import time
+from collections import deque
 
 from config import (
     BAUD_RATE,
     COMMAND_TYPE_RECALIBRATE,
     COMMAND_TYPE_GET_CAPSENSE_NSUB_TIER,
     COMMAND_TYPE_SET_CAPSENSE_NSUB_TIER,
+    COMMAND_TYPE_SET_CAPSENSE_MATRIX_CONFIG,
+    COMMAND_TYPE_GET_CAPSENSE_MATRIX_CONFIG,
     COMMAND_TYPE_SET_OUTPUT_MODE,
     DEVICE_TYPE,
     FRAME_MAGIC,
@@ -16,11 +20,16 @@ from frame_parser import AlgoFrameParser
 from qt_compat import QtCore, Signal
 
 
+LIVE_NOISE_WINDOW_FRAMES = 64
+
+
 class SerialReaderThread(QtCore.QThread):
     state_changed = Signal(bool, str)
     stream_started = Signal()
     command_ack = Signal(int)
     nsub_status = Signal(object)
+    matrix_config_status = Signal(object)
+    live_noise = Signal(object)
 
     def __init__(self, port_name, data_buffer, baud_rate=BAUD_RATE, parent=None, data_recorder=None):
         super().__init__(parent)
@@ -30,6 +39,10 @@ class SerialReaderThread(QtCore.QThread):
         self._running = False
         self._serial = None
         self._write_lock = threading.Lock()
+        self._live_noise_lock = threading.Lock()
+        self._live_noise_windows = [deque(maxlen=LIVE_NOISE_WINDOW_FRAMES) for _ in range(4)]
+        self._live_noise_sums = [0] * 4
+        self._live_noise_sum_squares = [0] * 4
         self.data_recorder = data_recorder
 
     def stop(self):
@@ -62,7 +75,10 @@ class SerialReaderThread(QtCore.QThread):
             1,
             output_mode,
         )
-        return self.send_command(command + command)
+        sent = self.send_command(command + command)
+        if sent:
+            self.reset_live_noise()
+        return sent
 
     def send_recalibration(self):
         return self.send_command(
@@ -102,6 +118,59 @@ class SerialReaderThread(QtCore.QThread):
         )
         return self.send_command(command)
 
+    def set_matrix_config(self, nsub, tx_clk_div, ref_cdac):
+        sent = self.send_command(struct.pack(
+            "<4sBBBBHHHB", FRAME_MAGIC, FRAME_VERSION,
+            COMMAND_TYPE_SET_CAPSENSE_MATRIX_CONFIG, DEVICE_TYPE, 0, 5,
+            int(nsub), int(tx_clk_div), int(ref_cdac)))
+        if sent:
+            self.reset_live_noise()
+        return sent
+
+    def get_matrix_config(self):
+        return self.send_command(struct.pack(
+            "<4sBBBBH", FRAME_MAGIC, FRAME_VERSION,
+            COMMAND_TYPE_GET_CAPSENSE_MATRIX_CONFIG, DEVICE_TYPE, 0, 0))
+
+    def reset_live_noise(self):
+        with self._live_noise_lock:
+            for window in self._live_noise_windows:
+                window.clear()
+            self._live_noise_sums[:] = [0] * 4
+            self._live_noise_sum_squares[:] = [0] * 4
+
+    def _update_live_noise(self, raw_values):
+        if len(raw_values) < 8:
+            return
+
+        noise_values = []
+        with self._live_noise_lock:
+            for index, value in enumerate(raw_values[4:8]):
+                value = int(value)
+                window = self._live_noise_windows[index]
+                if len(window) == LIVE_NOISE_WINDOW_FRAMES:
+                    oldest = window[0]
+                    self._live_noise_sums[index] -= oldest
+                    self._live_noise_sum_squares[index] -= oldest * oldest
+
+                window.append(value)
+                self._live_noise_sums[index] += value
+                self._live_noise_sum_squares[index] += value * value
+
+                sample_count = len(window)
+                mean = self._live_noise_sums[index] / sample_count
+                variance = (self._live_noise_sum_squares[index] / sample_count) - (mean * mean)
+                noise_values.append(math.sqrt(max(0.0, variance)))
+
+            sample_count = len(self._live_noise_windows[0])
+
+        self.live_noise.emit({
+            "type": "ch4567_live_noise",
+            "noise": tuple(noise_values),
+            "sample_count": sample_count,
+            "window_size": LIVE_NOISE_WINDOW_FRAMES,
+        })
+
     def run(self):
         try:
             import serial
@@ -131,7 +200,11 @@ class SerialReaderThread(QtCore.QThread):
                         self.command_ack.emit(frame["result"])
                     elif frame["type"] == "capsense_nsub_tier_status":
                         self.nsub_status.emit(frame)
+                    elif frame["type"] == "capsense_matrix_config_status":
+                        self.matrix_config_status.emit(frame)
                     else:
+                        if frame["type"] == "debug":
+                            self._update_live_noise(frame["raw"])
                         if not stream_started:
                             stream_started = True
                             self.stream_started.emit()

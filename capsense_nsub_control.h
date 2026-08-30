@@ -37,10 +37,23 @@ typedef struct {
 /* 结束状态快照结构体。 */
 } capsense_nsub_control_status_t;
 
+typedef struct {
+	uint16_t requested_nsub;
+	uint16_t requested_tx_clk_div;
+	uint8_t requested_ref_cdac;
+	uint16_t actual_nsub;
+	uint16_t actual_tx_clk_div;
+	uint8_t actual_ref_cdac;
+	uint8_t pending;
+	uint8_t result;
+} capsense_matrix_config_status_t;
+
 /* 初始化全通道易失性 Nsub 控制模块。 */
 void CapSenseNsubControl_Init(void);
 /* 请求在扫描空闲点把所有通道切换到指定档位。 */
 bool CapSenseNsubControl_Request(uint16_t nsub);
+bool CapSenseMatrixConfig_Request(uint16_t nsub, uint16_t tx_clk_div, uint8_t ref_cdac);
+void CapSenseMatrixConfig_GetStatus(capsense_matrix_config_status_t *status);
 /* 在扫描空闲时应用等待中的 Nsub 请求，且绝不写入 Flash。 */
 bool CapSenseNsubControl_ApplyPending(void);
 /* 在新 Nsub 的第一帧扫描结束后重置 CapSense 滤波器和基线。 */

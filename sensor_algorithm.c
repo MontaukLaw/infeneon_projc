@@ -73,6 +73,7 @@
 #define SENSOR_ALGO_FRAME_TYPE_CAPSENSE_CREF_STATUS (0x24u)
 /* V8 新增全通道易失性 Nsub 状态帧。 */
 #define SENSOR_ALGO_FRAME_TYPE_CAPSENSE_NSUB_TIER_STATUS (0x26u)
+#define SENSOR_ALGO_FRAME_TYPE_CAPSENSE_MATRIX_CONFIG_STATUS (0x27u)
 #define SENSOR_ALGO_FRAME_TYPE_COMMAND_ACK (0x81u)
 #define SENSOR_ALGO_COMMAND_RECALIBRATE (0x80u)
 #define SENSOR_ALGO_COMMAND_SET_OUTPUT_MODE (0x82u)
@@ -89,6 +90,8 @@
 #define SENSOR_ALGO_COMMAND_SET_CAPSENSE_NSUB_TIER (0x8Cu)
 /* V8 新增全通道易失性 Nsub 查询命令。 */
 #define SENSOR_ALGO_COMMAND_GET_CAPSENSE_NSUB_TIER (0x8Du)
+#define SENSOR_ALGO_COMMAND_SET_CAPSENSE_MATRIX_CONFIG (0x8Eu)
+#define SENSOR_ALGO_COMMAND_GET_CAPSENSE_MATRIX_CONFIG (0x8Fu)
 #define SENSOR_ALGO_RESULT_SUCCESS (0u)
 #define SENSOR_ALGO_RESULT_INVALID_PAYLOAD (1u)
 #define SENSOR_ALGO_RESULT_UNSUPPORTED_COMMAND (2u)
@@ -144,6 +147,8 @@
 #define SENSOR_ALGO_CAPSENSE_NSUB_TIER_STATUS_PAYLOAD_SIZE (20u)
 /* 定义 V8 全通道易失性 Nsub 状态帧总长度。 */
 #define SENSOR_ALGO_CAPSENSE_NSUB_TIER_STATUS_FRAME_SIZE (SENSOR_ALGO_PROTOCOL_HEADER_SIZE + SENSOR_ALGO_CAPSENSE_NSUB_TIER_STATUS_PAYLOAD_SIZE)
+#define SENSOR_ALGO_CAPSENSE_MATRIX_CONFIG_STATUS_PAYLOAD_SIZE (12u)
+#define SENSOR_ALGO_CAPSENSE_MATRIX_CONFIG_STATUS_FRAME_SIZE (SENSOR_ALGO_PROTOCOL_HEADER_SIZE + SENSOR_ALGO_CAPSENSE_MATRIX_CONFIG_STATUS_PAYLOAD_SIZE)
 #define SENSOR_ALGO_FORCE_CALIBRATION_PARAMETERS_BASE_PAYLOAD_SIZE (8u)
 #define SENSOR_ALGO_FORCE_CALIBRATION_PARAMETERS_MAX_PAYLOAD_SIZE                                                                                                                  \
 	(SENSOR_ALGO_FORCE_CALIBRATION_PARAMETERS_BASE_PAYLOAD_SIZE + (SENSOR_ALGO_FORCE_CALIBRATION_MAX_NORMAL_POINTS * 8u))
@@ -347,6 +352,7 @@ static void send_capsense_config_frame(void);
 static void send_capsense_cref_status_frame(void);
 /* 发送 V8 全通道易失性 Nsub 状态。 */
 static void send_capsense_nsub_tier_status_frame(void);
+static void send_capsense_matrix_config_status_frame(void);
 static void process_sensor_frame(const uint16_t raw_values[SENSOR_ALGO_CHANNEL_COUNT], sensor_algorithm_output_t outputs[SENSOR_ALGO_CHANNEL_COUNT]);
 static void send_sensor_frame(const sensor_algorithm_output_t outputs[SENSOR_ALGO_CHANNEL_COUNT]);
 static void initialize_force_calibration(void);
@@ -628,6 +634,23 @@ void SensorAlgorithm_HandleProtocolCommand(uint8_t command_type, const uint8_t *
 		send_capsense_nsub_tier_status_frame();
 		/* 结束本次命令处理。 */
 		return;
+	case SENSOR_ALGO_COMMAND_SET_CAPSENSE_MATRIX_CONFIG:
+		if ((payload_len != 5u) || !CapSenseMatrixConfig_Request(
+				(uint16_t)((uint16_t)payload[0u] | ((uint16_t)payload[1u] << 8u)),
+				(uint16_t)((uint16_t)payload[2u] | ((uint16_t)payload[3u] << 8u)),
+				payload[4u])) {
+			SensorAlgorithm_SendCommandAck(SENSOR_ALGO_RESULT_INVALID_PAYLOAD);
+			return;
+		}
+		SensorAlgorithm_SendCommandAck(SENSOR_ALGO_RESULT_SUCCESS);
+		return;
+	case SENSOR_ALGO_COMMAND_GET_CAPSENSE_MATRIX_CONFIG:
+		if (payload_len != 0u) {
+			SensorAlgorithm_SendCommandAck(SENSOR_ALGO_RESULT_INVALID_PAYLOAD);
+			return;
+		}
+		send_capsense_matrix_config_status_frame();
+		return;
 	default:
 		SensorAlgorithm_SendCommandAck(SENSOR_ALGO_RESULT_UNSUPPORTED_COMMAND);
 		return;
@@ -734,6 +757,24 @@ static void send_capsense_nsub_tier_status_frame(void) {
 	/* 通过命令响应队列发送完整状态帧。 */
 	send_command_response_frame(frame, SENSOR_ALGO_CAPSENSE_NSUB_TIER_STATUS_FRAME_SIZE);
 /* 结束 V8 全通道易失性 Nsub 状态发送函数。 */
+}
+
+static void send_capsense_matrix_config_status_frame(void) {
+	uint32_t offset = 0u;
+	uint8_t frame[SENSOR_ALGO_CAPSENSE_MATRIX_CONFIG_STATUS_FRAME_SIZE];
+	capsense_matrix_config_status_t status;
+	CapSenseMatrixConfig_GetStatus(&status);
+	write_frame_header(frame, &offset, SENSOR_ALGO_FRAME_TYPE_CAPSENSE_MATRIX_CONFIG_STATUS, 4u,
+		SENSOR_ALGO_CAPSENSE_MATRIX_CONFIG_STATUS_PAYLOAD_SIZE);
+	write_u16(frame, &offset, status.requested_nsub);
+	write_u16(frame, &offset, status.requested_tx_clk_div);
+	frame[offset++] = status.requested_ref_cdac;
+	write_u16(frame, &offset, status.actual_nsub);
+	write_u16(frame, &offset, status.actual_tx_clk_div);
+	frame[offset++] = status.actual_ref_cdac;
+	frame[offset++] = status.pending;
+	frame[offset++] = status.result;
+	send_command_response_frame(frame, SENSOR_ALGO_CAPSENSE_MATRIX_CONFIG_STATUS_FRAME_SIZE);
 }
 
 void SensorAlgorithm_SendCommandAck(uint8_t result) {

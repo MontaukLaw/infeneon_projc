@@ -53,6 +53,7 @@ static uint32_t storage_checksum(const uint8_t *data, uint32_t size) {
 	return checksum;
 }
 
+#if 0 /* Temporarily disable loading Nsub/Cref from Flash at startup. */
 static bool load_persistent_config(uint16_t *nsub, uint8_t *cref) {
 	const volatile uint8_t *storage = (const volatile uint8_t *)CAPSENSE_RUNTIME_STORAGE_ADDRESS;
 	uint8_t data[CAPSENSE_RUNTIME_STORAGE_DATA_SIZE];
@@ -80,6 +81,7 @@ static bool load_persistent_config(uint16_t *nsub, uint8_t *cref) {
 	checksum = storage_checksum(data, sizeof(data));
 	return checksum == stored_checksum;
 }
+#endif
 
 static uint32_t save_persistent_config(uint16_t nsub, uint8_t cref) {
 	uint32_t row_data[CY_FLASH_SIZEOF_ROW / sizeof(uint32_t)];
@@ -131,8 +133,10 @@ static void sync_matrix_buttons_cref_frames(uint8_t cref) {
 
 void CapSenseRuntime_Init(void) {
 	uint32_t actual_nsub = 0u;
+#if 0 /* Temporarily disable loading Nsub/Cref from Flash at startup. */
 	uint16_t stored_nsub;
 	uint8_t stored_cref;
+#endif
 
 	nsub_status.get_status = Cy_CapSense_GetParam(
 		CY_CAPSENSE_MATRIXBUTTONS0_NUM_SUBCONVERSIONS_PARAM_ID,
@@ -157,9 +161,13 @@ void CapSenseRuntime_Init(void) {
 	pending_cref = cref_status.actual_cref;
 	capsense_cref_update_pending = false;
 	persistence_status = (uint32_t)CY_FLASH_DRV_SUCCESS;
+	persistent_config_loaded = false;
+#if 0 /* Use the generated CapSense configuration instead of persisted values. */
 	persistent_config_loaded = load_persistent_config(&stored_nsub, &stored_cref);
+#endif
 	baseline_status = CY_CAPSENSE_STATUS_SUCCESS;
 	baseline_update_pending = false;
+#if 0 /* Temporarily disable applying persisted Nsub/Cref values. */
 	if (persistent_config_loaded) {
 		nsub_status.requested_nsub = stored_nsub;
 		nsub_status.set_status = Cy_CapSense_SetParam(CY_CAPSENSE_MATRIXBUTTONS0_NUM_SUBCONVERSIONS_PARAM_ID, stored_nsub, &cy_capsense_tuner, &cy_capsense_context);
@@ -178,6 +186,7 @@ void CapSenseRuntime_Init(void) {
 			baseline_update_pending = true;
 		}
 	}
+#endif
 
 	Cy_SysTick_Init(CY_SYSTICK_CLOCK_SOURCE_CLK_CPU, 0x00FFFFFFu);
 	Cy_SysTick_DisableInterrupt();
